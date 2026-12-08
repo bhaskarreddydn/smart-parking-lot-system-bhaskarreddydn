@@ -12,19 +12,21 @@
 
 ## 📑 Table of Contents
 1. [Core Requirements & Features](#-core-requirements--features)
-2. [TypeScript OOP Design & Patterns](#-typescript-oop-design--patterns)
-3. [Architecture & UML Diagrams](#-architecture--uml-diagrams)
+2. [Prerequisites: Core Enums & Value Types](#-prerequisites-core-enums--value-types)
+3. [TypeScript OOP Design & Patterns](#-typescript-oop-design--patterns)
+4. [Architecture & UML Diagrams](#-architecture--uml-diagrams)
    - [Class Diagram](#class-diagram)
-   - [Vehicle Check-In Flow (Sequence Diagram)](#vehicle-check-in-flow)
-   - [Vehicle Check-Out Flow (Sequence Diagram)](#vehicle-check-out-flow)
+   - [Class-by-Class Guide (Sequential, Dependency Order)](#class-by-class-guide-sequential-dependency-order)
+   - [Vehicle Check-In Flow](#vehicle-check-in-flow)
+   - [Vehicle Check-Out Flow](#vehicle-check-out-flow)
    - [Database Entity-Relationship (ER) Diagram](#database-entity-relationship-er-diagram)
-4. [Spot Allocation Algorithm](#-spot-allocation-algorithm)
-5. [Fee Calculation & Dynamic Pricing](#-fee-calculation--dynamic-pricing)
-6. [Concurrency & Race Condition Handling](#-concurrency--race-condition-handling)
-7. [Database Schema DDL](#-database-schema-ddl)
-8. [Project Structure (TypeScript)](#-project-structure-typescript)
-9. [How to Run the Simulation (`main.ts`)](#-how-to-run-the-simulation-maints)
-10. [Running the Test Suite](#-running-the-test-suite)
+5. [Spot Allocation Algorithm](#-spot-allocation-algorithm)
+6. [Fee Calculation & Dynamic Pricing](#-fee-calculation--dynamic-pricing)
+7. [Concurrency & Race Condition Handling](#-concurrency--race-condition-handling)
+8. [Database Schema DDL](#-database-schema-ddl)
+9. [Project Structure (TypeScript)](#-project-structure-typescript)
+10. [How to Run the Simulation (`main.ts`)](#-how-to-run-the-simulation-maints)
+11. [Running the Test Suite](#-running-the-test-suite)
 
 ---
 
@@ -58,6 +60,20 @@
 
 ---
 
+## 🧩 Prerequisites: Core Enums & Value Types
+
+Before reading the classes and diagrams below, it helps to know the fixed **enum** (enumeration) types used across the system. Think of enums as a strict dropdown list of allowed values so invalid strings can never be passed around:
+
+| Enum Name | Allowed Values | Where It Is Used & Why |
+| :--- | :--- | :--- |
+| **`VehicleType`** | `MOTORCYCLE`, `CAR`, `BUS`, `ELECTRIC` | Identifies what kind of vehicle is entering. Determines which parking spots it can fit into and its hourly rate. |
+| **`SpotType`** | `SMALL`, `MEDIUM`, `LARGE`, `ELECTRIC` | Classifies each physical parking slot by size/capability (e.g., `ELECTRIC` spots have EV chargers). |
+| **`TicketStatus`** | `ACTIVE`, `PAID`, `COMPLETED` | Tracks the lifecycle of a parking session: `ACTIVE` while parked, `PAID` after payment succeeds, `COMPLETED` once the spot is vacated and barrier opens. |
+| **`PaymentMethod`** | `CASH`, `CARD`, `UPI` | Records how the driver paid at exit. |
+| **`PaymentStatus`** | `SUCCESS`, `FAILED`, `PENDING` | Tracks whether the payment transaction went through. |
+
+---
+
 ## 🏗️ TypeScript OOP Design & Patterns
 
 The architecture strictly adheres to **SOLID** principles with strong static typing:
@@ -79,14 +95,20 @@ The architecture strictly adheres to **SOLID** principles with strong static typ
 
 ```mermaid
 classDiagram
+    %% ========================================================================
+    %% 1. VEHICLE HIERARCHY (Base prerequisite - no dependencies on other classes)
+    %% ========================================================================
+    %% Abstract base class: defines common fields/methods for all vehicles.
     class Vehicle {
         <<abstract>>
-        -String licensePlate
-        -VehicleType type
+        -String licensePlate %% Unique plate ID, e.g. "KA-01-AB-1234"
+        -VehicleType type %% From VehicleType enum (MOTORCYCLE, CAR, BUS, ELECTRIC)
         +getLicensePlate() String
         +getType() VehicleType
     }
 
+    %% Concrete subclasses: each EXTENDS Vehicle ("is-a" relationship)
+    %% and defines which SpotTypes it can fit into.
     class Motorcycle {
     }
     class Car {
@@ -96,63 +118,85 @@ classDiagram
     class ElectricCar {
     }
 
-    Vehicle <|-- Motorcycle
-    Vehicle <|-- Car
-    Vehicle <|-- Bus
-    Vehicle <|-- ElectricCar
+    %% "<|--" means "is extended by" (Inheritance)
+    Vehicle <|-- Motorcycle : extends
+    Vehicle <|-- Car : extends
+    Vehicle <|-- Bus : extends
+    Vehicle <|-- ElectricCar : extends
 
-    class ParkingSpot {
-        -String id
-        -Int floorNumber
-        -Int spotNumber
-        -SpotType spotType
-        -Int distanceFromEntry
-        -Boolean isOccupied
-        -Vehicle currentVehicle
-        +canFitVehicle(Vehicle) Boolean
-        +assignVehicle(Vehicle) void
-        +vacate() Vehicle
+    %% ========================================================================
+    %% 2. DISPLAY BOARD (Prerequisite for Floor)
+    %% ========================================================================
+    %% Real-time availability board (Observer Pattern) updated whenever spots change.
+    class DisplayBoard {
+        -String id %% Unique board ID, e.g. "DISPLAY-F1"
+        -Int totalSpots %% Total spots on this floor
+        -Int occupiedSpots %% Currently occupied spots
+        -Map availableByType %% Free count per SpotType (SMALL, MEDIUM, LARGE, ELECTRIC)
+        +update(List~ParkingSpot~) void
     }
 
+    %% ========================================================================
+    %% 3. FLOOR (Prerequisite for ParkingSpot - defines floorNumber)
+    %% ========================================================================
+    %% Represents one level in the garage; owns its DisplayBoard and ParkingSpots.
     class Floor {
-        -Int floorNumber
-        -String name
-        -Map spots
-        -DisplayBoard displayBoard
+        -Int floorNumber %% Primary level number (e.g. 1, 2) -> passed into each ParkingSpot
+        -String name %% Display label, e.g. "Floor 1"
+        -Map spots %% Map of spotId -> ParkingSpot on this floor
+        -DisplayBoard displayBoard %% From DisplayBoard class above
         +addSpot(ParkingSpot) void
         +getAvailableSpots() List
         +notifyDisplayBoard() void
     }
 
+    %% ========================================================================
+    %% 4. PARKING SPOT (Depends on Floor.floorNumber, SpotType, and Vehicle)
+    %% ========================================================================
+    %% Represents one physical parking slot on a Floor.
+    class ParkingSpot {
+        -String id %% Unique slot ID combining floor + spot, e.g. "F1-S01"
+        -Int floorNumber %% Comes from Floor.floorNumber defined above (e.g. 1)
+        -Int spotNumber %% Sequential slot number on that floor (e.g. 1, 2, 3)
+        -SpotType spotType %% From SpotType enum (SMALL, MEDIUM, LARGE, ELECTRIC)
+        -Int distanceFromEntry %% Walking distance score from entrance (lower = closer)
+        -Boolean isOccupied %% true if a vehicle is currently parked here
+        -Vehicle currentVehicle %% References Vehicle class above (null when vacant)
+        +canFitVehicle(Vehicle) Boolean
+        +assignVehicle(Vehicle) void
+        +vacate() Vehicle
+    }
+
+    %% ========================================================================
+    %% 5. TICKET & PAYMENT (Transaction layer - depends on Vehicle & ParkingSpot)
+    %% ========================================================================
+    %% Created at Check-In; links a Vehicle to its assigned ParkingSpot.
     class Ticket {
-        -String ticketId
-        -String licensePlate
-        -String spotId
-        -DateTime entryTime
-        -DateTime exitTime
-        -Decimal fee
-        -TicketStatus status
+        -String ticketId %% Auto-generated ticket ID, e.g. "TKT-1700001-001"
+        -String licensePlate %% Comes from Vehicle.licensePlate above
+        -String spotId %% Comes from ParkingSpot.id above (e.g. "F1-S01")
+        -DateTime entryTime %% Timestamp recorded at entry gate
+        -DateTime exitTime %% Timestamp recorded at exit gate (null while parked)
+        -Decimal fee %% Calculated parking fee at exit
+        -TicketStatus status %% From TicketStatus enum (ACTIVE, PAID, COMPLETED)
         +closeTicket(DateTime, Decimal, String) void
         +attachPayment(Payment) void
     }
 
+    %% Created at Check-Out to settle a Ticket.
     class Payment {
-        -String paymentId
-        -String ticketId
-        -Decimal amount
-        -PaymentMethod paymentMethod
-        -PaymentStatus status
-        -String transactionRef
+        -String paymentId %% Auto-generated payment ID, e.g. "PAY-101"
+        -String ticketId %% Comes from Ticket.ticketId above
+        -Decimal amount %% Matches Ticket.fee
+        -PaymentMethod paymentMethod %% From PaymentMethod enum (CASH, CARD, UPI)
+        -PaymentStatus status %% From PaymentStatus enum (SUCCESS, FAILED, PENDING)
+        -String transactionRef %% Auto-generated gateway reference ID
     }
 
-    class DisplayBoard {
-        -String id
-        -Int totalSpots
-        -Int occupiedSpots
-        -Map availableByType
-        +update(List~ParkingSpot~) void
-    }
-
+    %% ========================================================================
+    %% 6. STRATEGY INTERFACES (Pluggable algorithms for Allocation & Pricing)
+    %% ========================================================================
+    %% Contract for spot-finding algorithms (depends on Floor and Vehicle).
     class IAllocationStrategy {
         <<interface>>
         +findSpot(List~Floor~, Vehicle) ParkingSpot
@@ -166,9 +210,11 @@ classDiagram
         +findSpot(List~Floor~, Vehicle) ParkingSpot
     }
 
-    IAllocationStrategy <|.. NearestSpotStrategy
-    IAllocationStrategy <|.. BestFitStrategy
+    %% "<|.." means "implements interface"
+    IAllocationStrategy <|.. NearestSpotStrategy : implements
+    IAllocationStrategy <|.. BestFitStrategy : implements
 
+    %% Contract for fee calculation algorithms (depends on Ticket).
     class IPricingStrategy {
         <<interface>>
         +calculateFee(Ticket, DateTime, Int) FeeCalculationResult
@@ -182,14 +228,115 @@ classDiagram
         +calculateFee(Ticket, DateTime, Int) FeeCalculationResult
     }
 
-    IPricingStrategy <|.. HourlyPricingStrategy
-    HourlyPricingStrategy <|-- DynamicPricingStrategy
+    IPricingStrategy <|.. HourlyPricingStrategy : implements
+    HourlyPricingStrategy <|-- DynamicPricingStrategy : extends
 
-    Floor "1" *-- "*" ParkingSpot
-    Floor "1" *-- "1" DisplayBoard
-    Ticket "1" o-- "1" Payment
-    ParkingSpot "1" o-- "0..1" Vehicle
+    %% ========================================================================
+    %% 7. STRUCTURAL RELATIONSHIPS (Composition & Aggregation)
+    %% ========================================================================
+    %% "*--" = Composition (owns lifecycle), "o--" = Aggregation (references)
+    Floor "1" *-- "*" ParkingSpot : contains
+    Floor "1" *-- "1" DisplayBoard : owns
+    ParkingSpot "1" o-- "0..1" Vehicle : parks
+    Ticket "1" o-- "1" Payment : settled by
 ```
+
+---
+
+### Class-by-Class Guide (Sequential, Dependency Order)
+
+> **How to read this section:** Classes are explained in **dependency order**—meaning any prerequisite (like `Vehicle` or `Floor`) is introduced *before* the classes that use it (like `ParkingSpot` or `Ticket`).
+
+#### 1. `Vehicle` (Abstract Base Class) & Its Subclasses
+- **Purpose:** Represents any vehicle entering the parking lot. `Vehicle` is **abstract** (a template you cannot instantiate directly). Instead, four concrete classes **extend (inherit from)** `Vehicle`:
+  - `Motorcycle` (automatically sets type to `VehicleType.MOTORCYCLE`)
+  - `Car` (automatically sets type to `VehicleType.CAR`)
+  - `Bus` (automatically sets type to `VehicleType.BUS`)
+  - `ElectricCar` (automatically sets type to `VehicleType.ELECTRIC`)
+- **Fields:**
+  | Field | Type | Purpose & Example |
+  | :--- | :--- | :--- |
+  | `licensePlate` | `string` | Unique vehicle registration number, normalized to uppercase (e.g., `"KA-01-AB-1234"`). |
+  | `type` | `VehicleType` | Enum identifying the vehicle category (e.g., `VehicleType.CAR`). |
+- **Key Methods:**
+  - `getPreferredSpotTypes()`: Each subclass defines which `SpotType`s it can park in (for example, `Car` returns `['MEDIUM', 'LARGE']`, while `Bus` returns only `['LARGE']`).
+
+#### 2. `DisplayBoard` (Prerequisite for `Floor`)
+- **Purpose:** A digital status board (using the **Observer Pattern**) that shows drivers how many spots are free on a floor (or across the whole lot) in real time.
+- **Fields:**
+  | Field | Type | Purpose & Example |
+  | :--- | :--- | :--- |
+  | `id` | `string` | Unique identifier for the display board (e.g., `"DISPLAY-F1"` for Floor 1). |
+  | `floorNumber` | `number \| null` | Which floor this board monitors (`1` for Floor 1, or `null` for the main entrance master board). |
+  | `totalSpots` | `number` | Total number of spots on that floor (e.g., `20`). |
+  | `occupiedSpots` | `number` | How many spots are currently taken (e.g., `12`). |
+  | `availableCounts` | `Record<SpotType, number>` | Free count broken down by spot type (e.g., `{ SMALL: 3, MEDIUM: 4, LARGE: 1, ELECTRIC: 0 }`). |
+- **Key Methods:**
+  - `update(spots)`: Recalculates `totalSpots`, `occupiedSpots`, and `availableCounts` whenever a spot is occupied or vacated.
+
+#### 3. `Floor` (Prerequisite for `ParkingSpot`)
+- **Purpose:** Represents one physical level of the parking garage. **Why it comes before `ParkingSpot`:** A `ParkingSpot` belongs to a floor and needs a `floorNumber`. `Floor` owns its collection of spots and its `DisplayBoard`.
+- **Fields:**
+  | Field | Type | Purpose & Example |
+  | :--- | :--- | :--- |
+  | `floorNumber` | `number` | Numeric level of the garage (`1` = Ground/1st Floor, `2` = 2nd Floor). |
+  | `name` | `string` | Human-readable label (e.g., `"Floor 1"` or `"Ground Level"`). |
+  | `spots` | `Map<string, ParkingSpot>` | Fast lookup table mapping each `spotId` (e.g., `"F1-S01"`) to its `ParkingSpot` object. |
+  | `displayBoard` | `DisplayBoard` | The floor's own display board, automatically created as `DISPLAY-F{floorNumber}`. |
+- **Key Methods:**
+  - `addSpot(parkingSpot)`: Registers a new `ParkingSpot` onto this floor and immediately updates `displayBoard`.
+  - `getAvailableSpots()`: Returns all unoccupied spots on this floor.
+  - `notifyDisplayBoard()`: Pushes the latest spot list to `displayBoard.update(...)` so counts stay real-time.
+
+#### 4. `ParkingSpot` (Depends on `Floor`, `SpotType`, and `Vehicle`)
+- **Purpose:** Represents one individual physical parking slot on a `Floor` where a single `Vehicle` can park.
+- **Fields:**
+  | Field | Type | Purpose & Example |
+  | :--- | :--- | :--- |
+  | `id` | `string` | Unique slot ID combining floor and spot number (e.g., `"F1-S01"`). |
+  | `floorNumber` | `number` | The floor this spot belongs to (matches `Floor.floorNumber`, e.g., `1`). |
+  | `spotNumber` | `number` | Sequential slot number on that floor (e.g., `1`, `2`, `3`). |
+  | `spotType` | `SpotType` | Size/type of the slot (e.g., `SpotType.MEDIUM`). |
+  | `distanceFromEntry` | `number` | Walking distance score from the entrance barrier (lower = closer, e.g., `10`). |
+  | `isOccupied` | `boolean` | `false` when free, `true` when a vehicle is parked here. |
+  | `currentVehicle` | `Vehicle \| null` | Reference to the `Vehicle` currently parked here, or `null` if empty. |
+  | `occupiedSince` | `Date \| null` | Timestamp of when the current vehicle parked here, or `null` if empty. |
+- **Key Methods:**
+  - `canFitVehicle(vehicle)`: Returns `true` only if the spot is free (`!isOccupied`) and `spotType` is compatible with `vehicle.getType()`.
+  - `assignVehicle(vehicle)`: Marks `isOccupied = true`, stores `currentVehicle`, and sets `occupiedSince`.
+  - `vacate()`: Clears the spot (`isOccupied = false`, `currentVehicle = null`) and returns the departing `Vehicle`.
+
+#### 5. `Ticket` (Depends on `Vehicle` and `ParkingSpot`)
+- **Purpose:** Created when a `Vehicle` checks in and assigned a `ParkingSpot`. It records *who* parked, *where* they parked, and *when* they entered/exited.
+- **Fields:**
+  | Field | Type | Purpose & Example |
+  | :--- | :--- | :--- |
+  | `ticketId` | `string` | Unique ticket identifier (e.g., `"TKT-1700001-001"`). |
+  | `licensePlate` | `string` | Copied from `vehicle.getLicensePlate()` (e.g., `"KA-01-AB-1234"`). |
+  | `vehicleType` | `VehicleType` | Vehicle type at check-in (used later to look up hourly rate). |
+  | `spotId` / `floorNumber` / `spotNumber` | `string` / `number` | Exact spot assigned to the driver (e.g., `"F1-S04"`, Floor `1`, Spot `4`). |
+  | `entryGateId` / `exitGateId` | `string` / `string \| null` | Which gate the vehicle entered (`"ENTRY-GATE-1"`) and exited (`"EXIT-GATE-1"`). |
+  | `entryTime` / `exitTime` | `Date` / `Date \| null` | Check-in and check-out timestamps used to compute duration. |
+  | `fee` | `number` | Final calculated parking fee in currency units (e.g., `40.00`). |
+  | `status` | `TicketStatus` | Starts as `ACTIVE`, becomes `COMPLETED` after checkout. |
+  | `payment` | `Payment \| null` | Links to the `Payment` receipt once paid. |
+
+#### 6. `Payment` (Depends on `Ticket`)
+- **Purpose:** Records the financial transaction settling a `Ticket` at checkout.
+- **Fields:**
+  | Field | Type | Purpose & Example |
+  | :--- | :--- | :--- |
+  | `paymentId` | `string` | Unique payment record ID (e.g., `"PAY-101"`). |
+  | `ticketId` | `string` | Links back to the `Ticket` being paid. |
+  | `amount` | `number` | Amount charged (e.g., `40.00`). |
+  | `paymentMethod` | `PaymentMethod` | `CASH`, `CARD`, or `UPI`. |
+  | `status` | `PaymentStatus` | `SUCCESS`, `FAILED`, or `PENDING`. |
+  | `transactionRef` | `string` | Auto-generated gateway reference (e.g., `"TXN-1700005-482"`). |
+
+#### 7. Strategy Interfaces (`IAllocationStrategy` & `IPricingStrategy`)
+- **Purpose:** An **interface** is a contract that defines *what* a class must do without locking in *how* it does it.
+  - `IAllocationStrategy`: Requires a `findSpot(floors, vehicle)` method. `NearestSpotStrategy` and `BestFitStrategy` both implement this, so you can swap them without changing `AllocationService`.
+  - `IPricingStrategy`: Requires a `calculateFee(ticket, exitTime, occupancyRate)` method. `HourlyPricingStrategy` and `DynamicPricingStrategy` implement this so pricing rules can evolve independently.
 
 ---
 
@@ -222,6 +369,13 @@ sequenceDiagram
     Gate-->>Driver: Issue Ticket & Barrier Opens
 ```
 
+**Plain-English Walkthrough (Example):**
+1. A Car with plate `"KA-01-AB-1234"` arrives at `ENTRY-GATE-1`.
+2. `ParkingLotService` asks `ConcurrencyManager` for an exclusive lock (`withAllocationLock`) so two gates cannot grab the same spot simultaneously.
+3. `AllocationService` checks available spots using the active strategy (`NearestSpotStrategy` or `BestFitStrategy`), finds `"F1-S04"` via `canFitVehicle()`, and marks it occupied with `assignVehicle()`.
+4. `Floor` notifies its `DisplayBoard` so the free-spot counter drops by 1 immediately.
+5. The lock is released, a `Ticket` (`status: ACTIVE`) is created and returned, and the entry barrier opens.
+
 ---
 
 ### Vehicle Check-Out Flow
@@ -248,6 +402,13 @@ sequenceDiagram
     Gate->>Gate: openBarrier()
     Gate-->>Driver: Barrier Opens (Checkout Complete)
 ```
+
+**Plain-English Walkthrough (Example):**
+1. The driver presents their `ticketId` at `EXIT-GATE-1` and chooses `CARD`.
+2. `FeeCalculationService` compares `entryTime` and `exitTime` (plus current lot occupancy) to compute the total fee.
+3. A `Payment` record (`status: SUCCESS`) is created and attached to the ticket.
+4. `AllocationService` calls `spot.vacate()` on `"F1-S04"`, making it available again and updating the `DisplayBoard`.
+5. The ticket is closed (`status: COMPLETED`) and the exit barrier opens.
 
 ---
 
@@ -322,6 +483,8 @@ erDiagram
     }
 ```
 
+> **How to read the ER Diagram:** `PK` = **Primary Key** (uniquely identifies each row), `FK` = **Foreign Key** (links a row to another table's Primary Key). For example, every `PARKING_SPOT` has a `floor_id` FK pointing to its parent `FLOOR`, and every `TICKET` links a `VEHICLE` (`license_plate`) to a `PARKING_SPOT` (`spot_id`).
+
 ---
 
 ## 🧠 Spot Allocation Algorithm
@@ -356,6 +519,12 @@ erDiagram
 - **Dynamic Surge Multiplier**:
   $$\text{Multiplier} = \begin{cases} 2.0\times & \text{if Occupancy} \ge 95\% \\ 1.5\times & \text{if Occupancy} \ge 80\% \\ 1.0\times & \text{otherwise} \end{cases}$$
   $$\text{Total Fee} = \lceil \text{Billable Hours} \times \text{Hourly Rate} \times \text{Multiplier} \rceil$$
+
+**Worked Example:**
+- A `CAR` (`$20/hr`) parks for **1 hour 20 minutes** (80 minutes) when the lot is **85% full** (1.5x surge).
+- Billable hours = $\lceil 80 / 60 \rceil = 2$ hours.
+- Total Fee = $2 \times \$20 \times 1.5 = \mathbf{\$60.00}$.
+- If the same car had exited in **10 minutes** ($\le 15$ min grace period), the fee would be **\$0.00**.
 
 ---
 
